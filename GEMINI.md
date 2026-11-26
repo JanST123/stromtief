@@ -1,136 +1,217 @@
-# Stromtief — Gemini & Agent Architecture Guide
+# Stromtief — Architecture, Operations & Agent Guide
 
-This document captures the project architecture, deployment setup, configuration, and operational learnings for Stromtief.
-
----
-
-## 1. Project Overview
-
-**Stromtief** ([stromtief.de](https://stromtief.de) / [app.stromtief.de](https://app.stromtief.de)) is an open-source, mobile-friendly smart charging planner for electric vehicles (EVs) utilizing dynamic electricity tariffs (e.g., Ostrom, EPEX Spot day-ahead prices) powered by the [Akkudoktor EOS](https://github.com/Akkudoktor-EOS/EOS) engine.
-
-- **Repository**: [https://github.com/JanST123/stromtief](https://github.com/JanST123/stromtief)
-- **Local Workspace**: `/Users/jan/dev/eos-smart-charge-ui`
-- **License**: MIT
+> **Project**: Stromtief ([stromtief.de](https://stromtief.de) / [app.stromtief.de](https://app.stromtief.de))  
+> **Repository**: [https://github.com/JanST123/stromtief](https://github.com/JanST123/stromtief)  
+> **Local Workspace**: `/Users/jan/dev/eos-smart-charge-ui`  
+> **License**: MIT  
 
 ---
 
-## 2. Infrastructure & Production Environment
+## 1. Project Overview & Core Concept
+
+**Stromtief** is an open-source, mobile-first Smart Charging Planner for electric vehicles (EVs) utilizing dynamic electricity tariffs (e.g. Ostrom SimplyDynamic, Tibber, EPEX Spot day-ahead auction prices).
+
+It is powered by the [Akkudoktor EOS](https://github.com/Akkudoktor-EOS/EOS) forecast engine to obtain official spot price predictions for Germany & Luxembourg (`DE-LU`) and Europe, computes battery charging windows, models hourly grid fees and VAT, and enables EV drivers to charge at the lowest possible electricity rates.
+
+---
+
+## 2. System Architecture
+
+```mermaid
+flowchart TD
+    subgraph Internet
+        UserBrowser["User Browser / PWA (app.stromtief.de)"]
+        LandingVisitor["Landing Page Visitor (stromtief.de)"]
+    end
+
+    subgraph "Production VPS (185.241.34.36 / Debian 13)"
+        Caddy["Caddy Reverse Proxy (Auto Let's Encrypt SSL, Ports 80 & 443)"]
+        StaticLanding["/var/www/stromtief (HTML/CSS/JS Landing & Legal Pages)"]
+
+        subgraph DockerNet ["Internal Docker Bridge: eos-internal"]
+            UI["smart-charge-ui (Port 127.0.0.1:8505)<br/>FastAPI + Periodic Price Updater"]
+            EOS["eos-backend (Port 8503 internal only)<br/>Akkudoktor EOS:latest"]
+        end
+    end
+
+    subgraph Upstream
+        EnergyCharts["Energy-Charts API (EPEX Spot DE-LU)"]
+        Matomo["Matomo Analytics (piwik.jan8.de, Site 20, Cookieless)"]
+    end
+
+    UserBrowser -->|HTTPS /app.stromtief.de| Caddy
+    LandingVisitor -->|HTTPS /stromtief.de| Caddy
+
+    Caddy -->|Serve Static Files| StaticLanding
+    Caddy -->|Reverse Proxy 127.0.0.1:8505| UI
+
+    UI -->|HTTP /v1/prediction/series & update| EOS
+    EOS -->|Fetch Day-Ahead Spot Prices| EnergyCharts
+    UserBrowser -.->|Cookieless Event Tracking| Matomo
+```
+
+---
+
+## 3. Production Infrastructure
 
 - **Server IP**: `185.241.34.36` (Debian 13 Trixie)
-- **SSH Config**: `Host stromtief.de` (`ssh root@stromtief.de`)
-- **System Specs**: 1 vCPU, 1 GB RAM, 2 GB Swap (`/swapfile`)
-- **Webserver / Reverse Proxy**: Caddy (managed via systemd, auto Let's Encrypt SSL)
-- **Container Runtime**: Docker CE & Docker Compose plugin
+- **SSH Alias**: `stromtief.de` (`ssh root@stromtief.de`)
+- **System Resources**: 1 vCPU, 1 GB RAM, 2 GB Swap (`/swapfile`)
+- **Webserver / Reverse Proxy**: Caddy (systemd service `caddy`)
+- **Container Engine**: Docker CE + Docker Compose v2
 
-### Directory Layout on Server
-- `/opt/stromtief/`: Git checkout of repository (`docker-compose.yml`, `app.py`, `Dockerfile`, etc.)
-- `/var/www/stromtief/`: Static landing page & legal pages served by Caddy for `stromtief.de`
-- `/etc/caddy/Caddyfile`: Caddy configuration
+### Key File Paths
+- `/opt/stromtief/`: Git clone of application code (`docker-compose.yml`, `app.py`, `Dockerfile`, etc.)
+- `/var/www/stromtief/`: Static landing page & legal pages (`index.html`, `impressum.html`, `datenschutz.html`, `haftungsausschluss.html`)
+- `/etc/caddy/Caddyfile`: Reverse proxy and TLS routing configuration
 
 ---
 
-## 3. Architecture & Security
+## 4. Multi-Tenant Isolation & Security Model
 
-### Multi-Tenant Isolation & EOS Backend
-- EOS is designed as a single-user home energy management system.
-- To safely expose it publicly without multi-tenant leakage:
-  1. The EOS container (`akkudoktor/eos:latest`) runs inside an isolated internal Docker bridge network (`stromtief-net`) with **no exposed host ports**.
-  2. The Stromtief web UI (`app.py`) runs with environment variable `READ_ONLY_MODE=true`.
-  3. In `READ_ONLY_MODE`:
-     - EOS API is only used as a read-only price feed aggregator (`GET /v1/prediction/series`).
-     - User charging plans, battery profiles, and target SoC are calculated locally/ephemerally in-memory or in the browser.
-     - Dangerous endpoints (`/v1/config`, `/v1/optimization`) are blocked or kept internal.
-  4. The UI container port `8505` is bound strictly to `127.0.0.1:8505`.
+EOS is intrinsically designed as a single-user home energy management system without authentication or tenant isolation. To safely provide it as a public web application:
 
-### Automatic EOS Initialization & Periodic Price Updater
-- Fresh EOS containers lack default price prediction settings.
-- `app.py` contains `ensure_eos_initialized()`: on startup, if no electricity price provider is active, it automatically configures `ElecPriceEnergyCharts` for region `DE-LU` via `PUT /v1/config` and triggers `POST /v1/prediction/update`.
-- **Periodic Background Updater (`periodic_price_updater_loop`)**: Akkudoktor EOS only pulls day-ahead prices when EMS is running or when `POST /v1/prediction/update` is explicitly triggered. A background worker thread runs every 20 minutes to call EOS `/v1/prediction/update` and fetch the newest prices into the cache. In addition, `fetch_eos_prices()` proactively triggers an update whenever remaining future prediction slots drop below 8 hours.
+1. **Network Isolation**: The EOS container (`akkudoktor/eos:latest`) runs inside the isolated bridge network `eos-internal`. **Zero EOS ports are published to the host or internet.**
+2. **Read-Only Mode (`READ_ONLY_MODE=true`)**: The UI backend exposes only safe read-only operations. All user vehicle profiles, battery capacities, and deadlines remain strictly in the browser's `localStorage`.
+3. **No Database & No Cookies**: 100% GDPR-compliant. No user credentials, no database, no session cookies.
+4. **Localhost Binding**: The UI container port `8505` is exclusively bound to `127.0.0.1:8505`, preventing direct internet bypass of Caddy.
 
-### Caddy Reverse Proxy & Routing
-- `https://stromtief.de`: Serves `/var/www/stromtief/` with clean URL rewrites:
+---
+
+## 5. Critical Technical Learnings & Fixes
+
+### 5.1 The Prediction Freeze (EOS Idle Behavior)
+* **Problem**: Akkudoktor EOS only runs prediction queries if the Energy Management System (`ems.mode`) is actively running. On a default install, EMS is `DISABLED`. As a result, EOS fetched prices once on startup and never again, causing price predictions to end after 48 hours.
+* **Solution**: `app.py` implements an automated background updater (`periodic_price_updater_loop` via FastAPI lifespan) running in a daemon thread:
+  1. Runs every 20 minutes.
+  2. Executes `POST /v1/prediction/update` on EOS.
+  3. Updates the in-memory cache `_PRICE_CACHE` from `GET /v1/prediction/series`.
+  4. Includes a proactive safeguard: if client requests detect that the latest available price slot is fewer than 8 hours in the future, an asynchronous background update is triggered immediately.
+
+### 5.2 Day-Ahead Auction Timing
+* EPEX Spot and Energy-Charts publish tomorrow's electricity prices daily between **12:45 and 13:30 CET**.
+* The 20-minute update loop ensures that new day-ahead prices are ingested within minutes of publication.
+
+### 5.3 Caddy Clean URLs
+* The landing page uses extensionless URLs (e.g. `/impressum`, `/datenschutz`).
+* In Caddy, this requires:
   ```caddyfile
-  stromtief.de, www.stromtief.de {
-      root * /var/www/stromtief
-      encode gzip zstd
-      file_server
-      try_files {path} {path}.html {path}/index.html
-  }
+  try_files {path} {path}.html {path}/index.html
   ```
-- `https://app.stromtief.de`: Reverse proxies to `127.0.0.1:8505`.
+  *(Avoid `=404` fallback at the end, which breaks root `/` loading).*
 
 ---
 
-## 4. Key Configurations & Environment
+## 6. Docker & Caddy Configurations
 
-### Deployment Variables (`docker-compose.yml`)
+### `/opt/stromtief/docker-compose.yml`
 ```yaml
 services:
   eos:
     image: akkudoktor/eos:latest
+    container_name: eos-backend
     restart: unless-stopped
+    expose:
+      - "8503"
     volumes:
-      - ./data/eos:/data
+      - eos-data:/eos/data
+    environment:
+      - EOS_DATA_DIR=/eos/data
     networks:
-      - stromtief-net
+      - eos-internal
 
-  ui:
+  smart-charge-ui:
     build: .
+    container_name: eos-smart-charge-ui
     restart: unless-stopped
     ports:
       - "127.0.0.1:8505:8505"
     environment:
+      - SMART_CHARGE_PORT=8505
       - EOS_API_URL=http://eos:8503
       - READ_ONLY_MODE=true
-      - PORT=8505
     networks:
-      - stromtief-net
+      - eos-internal
+    depends_on:
+      - eos
+
+volumes:
+  eos-data:
+
+networks:
+  eos-internal:
+    driver: bridge
 ```
 
-### Ostrom Referral & Tariffs
+### `/etc/caddy/Caddyfile`
+```caddyfile
+stromtief.de, www.stromtief.de {
+    root * /var/www/stromtief
+    encode gzip zstd
+    file_server
+    try_files {path} {path}.html {path}/index.html
+}
+
+app.stromtief.de {
+    encode gzip zstd
+    reverse_proxy 127.0.0.1:8505
+}
+```
+
+---
+
+## 7. Tariffs, Referral & Integrations
+
+### Ostrom Referral Program
 - **Referral Link**: `https://join.ostrom.de?referralCode=JANS2MXWNE`
 - **Referral Code**: `JANS2MXWNE`
-- **Default Ostrom Add-on Fee**: 17.0 ct/kWh netto (calculated with 19% VAT)
+- **Default Grid Fee**: `17.0` ct/kWh netto (calculated with 19% VAT)
 
-### Analytics & Privacy
-- **Analytics**: Cookieless Matomo tracker hosted on `https://piwik.jan8.de/` (Site ID: `20`).
-- No cookies are set (`_paq.push(['disableCookies']);`).
-- Legal compliance: Impressum (`/impressum`), Datenschutz (`/datenschutz`), and Haftungsausschluss (`/haftungsausschluss`).
+### Analytics
+- **Provider**: Self-hosted Matomo on `https://piwik.jan8.de/`
+- **Site ID**: `20`
+- **Privacy Setting**: Cookieless (`_paq.push(['disableCookies']);`)
 
 ### Progressive Web App (PWA)
-- Supported on mobile and desktop via `manifest.webmanifest` and Service Worker (`sw.js`).
-- Icons: 192x192, 512x512, and maskable SVG/PNG in `/static/`.
-- Native install banner integration (`beforeinstallprompt`).
+- Manifest: `/manifest.webmanifest`
+- Service Worker: `/sw.js` (caches static shell, network-first for API)
+- Icons: 192x192, 512x512, and maskable SVG/PNG
+
+### WordPress Blog Integration (`janpedia.de`)
+Published via WordPress REST API:
+- **German Article**: Post ID `759` (`https://janpedia.de/?p=759`)
+- **English Article**: Post ID `763` (`https://janpedia.de/en/?p=763`)
+- Connected via Polylang translation group.
 
 ---
 
-## 5. Deployment & Maintenance Cheat Sheet
+## 8. Deployment & Operational Commands
 
-### Deploying Changes to Production
-From local machine:
+### Deploy Local Code to Production
 ```bash
+# On local machine:
 git add .
-git commit -m "Description of changes"
+git commit -m "Your commit message"
 git push origin main
 
-# Deploy on VPS:
-ssh stromtief.de "cd /opt/stromtief && git pull && docker compose up -d --build && cp -r landing/* /var/www/stromtief/ && systemctl reload caddy"
+# Deploy to VPS:
+ssh stromtief.de "cd /opt/stromtief && git pull && docker compose up -d --build smart-charge-ui && cp -r landing/* /var/www/stromtief/ && systemctl reload caddy"
 ```
 
-### Checking Production Logs & Status
+### Server Health Checks & Troubleshooting
 ```bash
-ssh stromtief.de
-cd /opt/stromtief
-docker compose ps
-docker compose logs -f ui
-docker compose logs -f eos
-journalctl -u caddy -n 50 --no-pager
+# Check Docker containers:
+ssh stromtief.de "docker compose -f /opt/stromtief/docker-compose.yml ps"
+
+# Check live logs of price updater:
+ssh stromtief.de "docker compose -f /opt/stromtief/docker-compose.yml logs -f smart-charge-ui"
+
+# Manually trigger EOS price prediction update:
+ssh stromtief.de 'docker exec eos-backend python3 -c "import urllib.request; req = urllib.request.Request(\"http://127.0.0.1:8503/v1/prediction/update\", data=b\"{}\", headers={\"Content-Type\": \"application/json\"}); print(urllib.request.urlopen(req).status)"'
+
+# Check Caddy logs:
+ssh stromtief.de "journalctl -u caddy -n 50 --no-pager"
+
+# Check memory and swap usage:
+ssh stromtief.de "free -m"
 ```
-
----
-
-## 6. WordPress Blog Cross-References
-Articles published on `janpedia.de` via REST API:
-- **German Article**: Post ID 759 (`https://janpedia.de/?p=759`)
-- **English Article**: Post ID 763 (`https://janpedia.de/en/?p=763`)
-- Linked via Polylang translation group.
