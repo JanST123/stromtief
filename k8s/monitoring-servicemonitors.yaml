@@ -1,0 +1,95 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: stromtief-blackbox
+  namespace: stromtief
+  labels:
+    app.kubernetes.io/name: blackbox-exporter
+    app.kubernetes.io/part-of: stromtief
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: blackbox-exporter
+  endpoints:
+    - port: http
+      path: /probe
+      interval: 30s
+      scrapeTimeout: 10s
+      params:
+        module:
+          - http_2xx_landing
+        target:
+          - https://stromtief.de
+      relabelings:
+        - sourceLabels: [__param_target]
+          targetLabel: instance
+        - sourceLabels: [__param_target]
+          targetLabel: target
+        - sourceLabels: [__param_module]
+          targetLabel: module
+    - port: http
+      path: /probe
+      interval: 30s
+      scrapeTimeout: 10s
+      params:
+        module:
+          - http_2xx_app
+        target:
+          - https://app.stromtief.de
+      relabelings:
+        - sourceLabels: [__param_target]
+          targetLabel: instance
+        - sourceLabels: [__param_target]
+          targetLabel: target
+        - sourceLabels: [__param_module]
+          targetLabel: module
+    - port: http
+      path: /probe
+      interval: 30s
+      scrapeTimeout: 10s
+      params:
+        module:
+          - http_2xx_api_system
+        target:
+          - https://app.stromtief.de/api/system
+      relabelings:
+        - sourceLabels: [__param_target]
+          targetLabel: instance
+        - sourceLabels: [__param_target]
+          targetLabel: target
+        - sourceLabels: [__param_module]
+          targetLabel: module
+    - port: http
+      path: /probe
+      interval: 30s
+      scrapeTimeout: 10s
+      params:
+        module:
+          - http_2xx_eos_series
+        target:
+          - http://eos.stromtief.svc.cluster.local:8503/v1/prediction/series?key=elecprice_marketprice_wh
+      relabelings:
+        - sourceLabels: [__param_target]
+          targetLabel: instance
+        - sourceLabels: [__param_target]
+          targetLabel: target
+        - sourceLabels: [__param_module]
+          targetLabel: module
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: stromtief-app-metrics
+  namespace: stromtief
+  labels:
+    app.kubernetes.io/name: smart-charge-ui
+    app.kubernetes.io/part-of: stromtief
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: smart-charge-ui
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

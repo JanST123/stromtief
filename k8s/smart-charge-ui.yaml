@@ -35,7 +35,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: smart-charge-ui
-          image: ghcr.io/janst123/stromtief:sha-b89b7ca
+          image: ghcr.io/janst123/stromtief:sha-2b9929d
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

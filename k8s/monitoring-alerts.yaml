@@ -1,0 +1,86 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: stromtief-alerts
+  namespace: stromtief
+  labels:
+    app.kubernetes.io/part-of: stromtief
+spec:
+  groups:
+    - name: stromtief.availability
+      rules:
+        - alert: StromtiefEndpointDown
+          expr: probe_success{namespace="stromtief"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Stromtief endpoint {{ $labels.target }} is down or failing validation"
+            description: "Blackbox probe ({{ $labels.module }}) for {{ $labels.target }} has been failing (probe_success == 0) for more than 2 minutes."
+
+        - alert: StromtiefJsonBodyValidationFailed
+          expr: probe_failed_due_to_regex{namespace="stromtief"} == 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Stromtief response body validation failed for {{ $labels.target }}"
+            description: "Endpoint {{ $labels.target }} returned HTTP 200 but failed regex/JSON body validation (module {{ $labels.module }}) for more than 2 minutes."
+
+        - alert: StromtiefHighLatency
+          expr: probe_duration_seconds{namespace="stromtief"} > 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "High response latency on {{ $labels.target }} ({{ $value | humanizeDuration }})"
+            description: "Blackbox probe duration for {{ $labels.target }} has exceeded 3 seconds for more than 5 minutes."
+
+    - name: stromtief.eos-prices
+      rules:
+        - alert: StromtiefEosInsufficientPriceCoverage
+          expr: max(stromtief_eos_price_coverage_hours{namespace="stromtief"}) < 48
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "EOS is delivering less than 48h of electricity price data ({{ $value | printf \"%.1f\" }}h)"
+            description: "Akkudoktor EOS in namespace stromtief is currently covering only {{ $value | printf \"%.1f\" }} hours of electricity price data (expected >= 48h). Check EOS prediction updates and Energy-Charts connectivity."
+
+        - alert: StromtiefEosPriceHorizonLow
+          expr: max(stromtief_eos_price_future_hours{namespace="stromtief"}) < 44
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "EOS future price horizon dropped below 44h ({{ $value | printf \"%.1f\" }}h remaining)"
+            description: "Future electricity price data from EOS has dropped to {{ $value | printf \"%.1f\" }} hours remaining. EOS prediction updates may have stalled."
+
+        - alert: StromtiefEosPriceHorizonCritical
+          expr: max(stromtief_eos_price_future_hours{namespace="stromtief"}) < 24
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "EOS future price horizon critically low ({{ $value | printf \"%.1f\" }}h remaining)"
+            description: "Future electricity price data from EOS is below 24 hours ({{ $value | printf \"%.1f\" }}h remaining). Immediate investigation needed to prevent price freeze."
+
+    - name: stromtief.workloads
+      rules:
+        - alert: StromtiefPodCrashLooping
+          expr: increase(kube_pod_container_status_restarts_total{namespace="stromtief"}[15m]) >= 3
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pod {{ $labels.pod }} in namespace stromtief is crash looping"
+            description: "Container {{ $labels.container }} in pod {{ $labels.pod }} restarted {{ $value | printf \"%.0f\" }} times in the last 15 minutes."
+
+        - alert: StromtiefDeploymentUnavailable
+          expr: kube_deployment_status_replicas_available{namespace="stromtief"} < kube_deployment_spec_replicas{namespace="stromtief"}
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Stromtief deployment {{ $labels.deployment }} has unavailable replicas"
+            description: "Deployment {{ $labels.deployment }} in namespace stromtief has fewer available replicas than desired for more than 5 minutes."

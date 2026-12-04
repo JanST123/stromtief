@@ -7,3 +7,7 @@ resources:
   - smart-charge-ui.yaml
   - landing.yaml
   - ingress.yaml
+  - monitoring-blackbox.yaml
+  - monitoring-servicemonitors.yaml
+  - monitoring-alerts.yaml
+  - monitoring-grafana-dashboard.yaml
