@@ -1,0 +1,11 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	root * /srv/landing
+	encode gzip zstd
+	file_server
+	try_files {path} {path}.html {path}/index.html
+}

@@ -1,0 +1,18 @@
+FROM caddy:2.9-alpine
+
+ENV XDG_CONFIG_HOME=/tmp/caddy-config \
+    XDG_DATA_HOME=/tmp/caddy-data
+
+COPY landing/Caddyfile /etc/caddy/Caddyfile
+COPY landing/ /srv/landing/
+
+RUN rm -f /srv/landing/Caddyfile && \
+    addgroup -g 1000 -S caddyuser && \
+    adduser -u 1000 -S -G caddyuser caddyuser && \
+    chown -R 1000:1000 /srv/landing /etc/caddy
+
+USER 1000:1000
+
+EXPOSE 8080
+
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
