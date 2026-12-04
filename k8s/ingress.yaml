@@ -1,0 +1,57 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: stromtief-landing
+  namespace: stromtief
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+  labels:
+    app.kubernetes.io/name: stromtief-landing
+    app.kubernetes.io/part-of: stromtief
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: stromtief.de
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: stromtief-landing
+                port:
+                  number: 80
+    - host: www.stromtief.de
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: stromtief-landing
+                port:
+                  number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: stromtief-app
+  namespace: stromtief
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+  labels:
+    app.kubernetes.io/name: smart-charge-ui
+    app.kubernetes.io/part-of: stromtief
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: app.stromtief.de
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: smart-charge-ui
+                port:
+                  number: 8505
