@@ -24,7 +24,7 @@ import urllib.error
 import uvicorn
 from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -312,6 +312,53 @@ def get_service_worker():
         media_type="application/javascript",
         headers={"Service-Worker-Allowed": "/"},
     )
+
+
+@app.get("/metrics")
+def prometheus_metrics():
+    """Expose Prometheus metrics for EOS availability and price data horizon."""
+    prices = fetch_eos_prices()
+    eos_online = 1 if prices else 0
+    slots_total = len(prices)
+    coverage_hours = 0.0
+    future_hours = 0.0
+
+    if prices:
+        parsed_dts = []
+        for ts in prices.keys():
+            try:
+                parsed_dts.append(datetime.fromisoformat(ts.replace("Z", "+00:00")))
+            except Exception:
+                continue
+        if parsed_dts:
+            parsed_dts.sort()
+            if len(parsed_dts) >= 2:
+                step_sec = max(60.0, min(3600.0, (parsed_dts[1] - parsed_dts[0]).total_seconds()))
+            else:
+                step_sec = 900.0
+            now_utc = datetime.now(timezone.utc)
+            coverage_hours = ((parsed_dts[-1] - parsed_dts[0]).total_seconds() + step_sec) / 3600.0
+            future_hours = max(0.0, ((parsed_dts[-1] - now_utc).total_seconds() + step_sec) / 3600.0)
+
+    lines = [
+        "# HELP stromtief_eos_online Whether the EOS backend returned valid electricity price data (1 = online, 0 = offline).",
+        "# TYPE stromtief_eos_online gauge",
+        f"stromtief_eos_online {eos_online}",
+        "# HELP stromtief_eos_price_slots_total Total number of electricity price slots currently served by EOS.",
+        "# TYPE stromtief_eos_price_slots_total gauge",
+        f"stromtief_eos_price_slots_total {slots_total}",
+        "# HELP stromtief_eos_price_coverage_hours Total hours of electricity price data covered by the EOS prediction series.",
+        "# TYPE stromtief_eos_price_coverage_hours gauge",
+        f"stromtief_eos_price_coverage_hours {coverage_hours:.4f}",
+        "# HELP stromtief_eos_price_future_hours Hours of future electricity price data remaining from now until the last EOS slot.",
+        "# TYPE stromtief_eos_price_future_hours gauge",
+        f"stromtief_eos_price_future_hours {future_hours:.4f}",
+        "# HELP stromtief_eos_last_update_timestamp_seconds Unix timestamp of the last successful EOS prediction update trigger.",
+        "# TYPE stromtief_eos_last_update_timestamp_seconds gauge",
+        f"stromtief_eos_last_update_timestamp_seconds {_LAST_EOS_UPDATE_TIME:.0f}",
+        "",
+    ]
+    return PlainTextResponse("\n".join(lines), media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 @app.get("/api/system")
