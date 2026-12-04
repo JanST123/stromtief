@@ -35,10 +35,22 @@ spec:
         app.kubernetes.io/name: eos
         app.kubernetes.io/part-of: stromtief
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: eos
-          image: akkudoktor/eos:latest
-          imagePullPolicy: Always
+          image: akkudoktor/eos:main@sha256:418abad10bb8fef72cc9f222c7776e84f5994f31c0917d198444323c5f0592d3
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           env:
             - name: EOS_DATA_DIR
               value: /eos/data
